@@ -584,12 +584,18 @@ select.nik-deposit-field,select.nik-service-field{
 /* Toast */
 .toast{
   position:fixed;bottom:90px;left:50%;transform:translateX(-50%) translateY(20px);
-  background:#1a1a1a;color:#fff;padding:12px 24px;border-radius:var(--radius-full);
+  background:linear-gradient(135deg,#173d27 0%,#176b3a 100%);color:#f4ffe9;padding:14px 20px;border:1px solid rgba(217,255,85,.55);border-radius:16px;box-shadow:0 12px 32px rgba(13,55,29,.28);
   font-size:14px;font-weight:700;z-index:200;
   opacity:0;transition:all .3s ease;pointer-events:none;
   white-space:nowrap;
 }
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+/* Menus natifs harmonisés avec l'identité visuelle NIK */
+select, input, textarea{accent-color:#239b50}
+select:not(.country-select){color:#173d27;background-color:#f7fbf7;border:1.5px solid #dce9df;border-radius:14px;font-weight:700}
+select:focus,input:focus,textarea:focus{outline:none;border-color:#25ad5b;box-shadow:0 0 0 3px rgba(37,173,91,.13)}
+select option{background:#f4faf3;color:#173d27;font-weight:650;padding:10px}
+
 
 /* Skeleton loading for plans */
 .skeleton{
@@ -864,7 +870,7 @@ select.nik-deposit-field,select.nik-service-field{
 .nik-deposit-link{display:flex;align-items:center;justify-content:center;min-height:48px;overflow-wrap:anywhere;color:#17210f!important;background:#dfff58;border:1px solid #c9ed43;border-radius:999px;padding:12px 16px;font-weight:900;text-decoration:none;text-align:center;margin:12px 0;box-shadow:0 4px 12px rgba(28,80,35,.10)}
 .nik-deposit-item{border:1px solid #e6ebe6;border-radius:13px;padding:13px;margin:10px 0;background:#fff}
 .nik-deposit-status{display:inline-block;padding:5px 9px;border-radius:30px;background:#fff5d7;color:#8a6200;font-size:11px;font-weight:800}
-.nik-deposit-status.approved{background:#e5f7eb;color:#18733a}.nik-deposit-status.rejected{background:#fde9e9;color:#a12626}
+.nik-deposit-status.approved{background:#e3f8e9;color:#126b35;border:1px solid #bfe9cb}.nik-deposit-status.rejected{background:#fde9e9;color:#a12626}
 .nik-deposit-file{font-size:13px;margin:8px 0}
 @media(max-width:360px){.account-head-stacked .quick-action i{width:42px;height:42px;font-size:26px}.account-head-stacked .quick-action{font-size:11px}}
 .service-grid{gap:10px 6px}
@@ -1598,41 +1604,49 @@ window.nikRefreshMyDeposits = async function () {
     const { data, error } = await db.from('deposit_requests').select('id,amount,currency,phone,provider,payment_url,link_expires_at,status,proof_path,created_at').eq('uid', userData.user.id).order('created_at', { ascending: false }).limit(30);
     if (error) throw error;
     if (!data?.length) { host.innerHTML = '<p class="nik-deposit-muted">Aucune demande de dépôt pour le moment.</p>'; return; }
-    const labels = {pending_link:'En attente du lien de paiement',payment_link_sent:'Lien reçu · paiement à effectuer',proof_submitted:'Capture envoyée · validation en attente',approved:'Dépôt validé',rejected:'Dépôt refusé',expired:'Lien expiré'};
+    const labels = {pending_link:'En attente du lien de paiement',payment_link_sent:'Lien reçu · paiement à effectuer',proof_submitted:'Capture envoyée · validation en attente',approved:'Paiement réussi',rejected:'Paiement refusé',expired:'Paiement échoué — lien expiré'};
     host.innerHTML = data.map(row => {
       const expired = row.link_expires_at && new Date(row.link_expires_at).getTime() < Date.now() && row.status === 'payment_link_sent';
       const status = expired ? 'expired' : row.status;
       const expiry = row.link_expires_at ? new Date(row.link_expires_at).toLocaleString('fr-FR') : '';
-      return `<article class="nik-deposit-item"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><strong>${Number(row.amount).toLocaleString('fr-FR')} FCFA</strong><span class="nik-deposit-status ${status==='approved'?'approved':status==='rejected'?'rejected':''}">${labels[status]||status}</span></div><p class="nik-deposit-muted">${new Date(row.created_at).toLocaleString('fr-FR')} · ${nikEscape(row.provider||'Paiement')}</p>${row.payment_url && status==='payment_link_sent' && /^https:\/\//i.test(row.payment_url) ? `<a class="nik-deposit-link" href="${nikEscape(row.payment_url)}" target="_blank" rel="noopener noreferrer">Payer maintenant</a><p class="nik-deposit-muted">Lien valable jusqu’au : ${expiry}</p><label class="nik-deposit-muted" for="nikProof_${row.id}">Après paiement, joignez la capture d’écran :</label><input class="nik-deposit-file" id="nikProof_${row.id}" type="file" accept="image/jpeg,image/png,image/webp" onchange="window.nikUploadDepositProof('${row.id}')">` : ''}${status==='proof_submitted'?'<p class="nik-deposit-muted">Votre capture a été transmise. Attendez la vérification de l’administrateur.</p>':''}${status==='expired'?'<p class="nik-deposit-muted">Demandez un nouveau lien à l’administrateur.</p>':''}</article>`;
+      return `<article class="nik-deposit-item"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><strong>${Number(row.amount).toLocaleString('fr-FR')} FCFA</strong><span class="nik-deposit-status ${status==='approved'?'approved':status==='rejected'?'rejected':status==='expired'?'rejected':''}">${labels[status]||status}</span></div><p class="nik-deposit-muted">${new Date(row.created_at).toLocaleString('fr-FR')} · ${nikEscape(row.provider||'Paiement')}</p>${row.payment_url && status==='payment_link_sent' && /^https:\/\//i.test(row.payment_url) ? `<a class="nik-deposit-link" href="${nikEscape(row.payment_url)}" target="_blank" rel="noopener noreferrer">Payer maintenant</a><p class="nik-deposit-muted">Lien valable jusqu’au : ${expiry}</p><label class="nik-deposit-muted" for="nikProof_${row.id}">Après paiement, joignez la capture d’écran :</label><input class="nik-deposit-file" id="nikProof_${row.id}" type="file" accept="image/jpeg,image/png,image/webp" onchange="window.nikUploadDepositProof('${row.id}')">` : ''}${status==='proof_submitted'?'<p class="nik-deposit-muted">Votre capture a été transmise. Attendez la vérification de l’administrateur.</p>':''}${status==='expired'?'<p class="nik-deposit-muted">Le délai de paiement est dépassé. Aucun paiement n’a été confirmé. Vous pouvez demander un nouveau lien à l’administrateur ou effectuer un autre dépôt.</p><button type="button" class="nik-deposit-btn" onclick="window.nikPrepareAnotherDeposit()">Faire une nouvelle demande de dépôt</button>':''}</article>`;
     }).join('');
   } catch (e) { host.innerHTML = `<p class="nik-deposit-muted">Impossible de charger les demandes : ${nikEscape(e.message)}</p>`; }
+};
+window.nikPrepareAnotherDeposit = function () {
+  const amount = document.getElementById('nikDepositAmount');
+  const card = amount?.closest('.nik-deposit-step') || amount;
+  if (card) card.scrollIntoView({behavior:'smooth',block:'center'});
+  if (amount) { amount.focus({preventScroll:true}); amount.placeholder='Saisissez le montant de votre nouveau dépôt'; }
+  const provider = document.getElementById('nikDepositProvider');
+  if (provider) provider.focus({preventScroll:true});
 };
 window.nikCreateDepositRequest = async function () {
   const db = window.NIK_SUPABASE;
   const amount = Number(document.getElementById('nikDepositAmount')?.value);
   const phone = document.getElementById('nikDepositPhone')?.value.trim();
   const provider = document.getElementById('nikDepositProvider')?.value;
-  if (!db) return alert('Connexion sécurisée indisponible.');
-  if (!Number.isInteger(amount) || amount < 5000) return alert('Le dépôt minimum est de 5 000 FCFA.');
-  if (!phone || phone.replace(/\D/g,'').length < 8) return alert('Saisissez un numéro de téléphone valide.');
-  if (!provider) return alert('Choisissez votre moyen de paiement.');
+  if (!db) return toast('Connexion sécurisée indisponible.');
+  if (!Number.isInteger(amount) || amount < 5000) return toast('Le dépôt minimum est de 5 000 FCFA.');
+  if (!phone || phone.replace(/\D/g,'').length < 8) return toast('Saisissez un numéro de téléphone valide.');
+  if (!provider) return toast('Choisissez votre moyen de paiement.');
   try {
     const { data: userData, error: userError } = await db.auth.getUser();
     if (userError || !userData?.user) throw new Error('Votre session a expiré. Reconnectez-vous.');
     const { error } = await db.from('deposit_requests').insert({uid:userData.user.id,amount,currency:'XOF',phone,provider,status:'pending_link'});
     if (error) throw error;
-    alert('Demande envoyée. Attendez que l’administrateur vous transmette votre lien de paiement.');
+    toast('Demande envoyée. Attendez le lien de paiement de l’administrateur.');
     const amountEl=document.getElementById('nikDepositAmount'); if(amountEl) amountEl.value='';
     await window.nikRefreshMyDeposits();
-  } catch (e) { alert('Envoi impossible : '+e.message); }
+  } catch (e) { toast('Envoi impossible : '+e.message); }
 };
 window.nikUploadDepositProof = async function (requestId) {
   const db = window.NIK_SUPABASE;
   const input = document.getElementById('nikProof_'+requestId);
   const file = input?.files?.[0];
   if (!db || !file) return;
-  if (!['image/jpeg','image/png','image/webp'].includes(file.type)) { alert('Format accepté : JPG, PNG ou WEBP.'); input.value=''; return; }
-  if (file.size > 5*1024*1024) { alert('La capture doit faire 5 Mo maximum.'); input.value=''; return; }
+  if (!['image/jpeg','image/png','image/webp'].includes(file.type)) { toast('Format accepté : JPG, PNG ou WEBP.'); input.value=''; return; }
+  if (file.size > 5*1024*1024) { toast('La capture doit faire 5 Mo maximum.'); input.value=''; return; }
   try {
     const { data: userData, error: userError } = await db.auth.getUser();
     if (userError || !userData?.user) throw new Error('Reconnectez-vous.');
@@ -1643,9 +1657,9 @@ window.nikUploadDepositProof = async function (requestId) {
     if (uploadError) throw uploadError;
     const { error: updateError } = await db.from('deposit_requests').update({proof_path:path,status:'proof_submitted',updated_at:new Date().toISOString()}).eq('id',requestId).eq('uid',uid).eq('status','payment_link_sent');
     if (updateError) throw updateError;
-    alert('Capture envoyée. Votre dépôt est en attente de validation.');
+    toast('Capture envoyée. Votre dépôt est en attente de validation.');
     await window.nikRefreshMyDeposits();
-  } catch (e) { alert('Envoi de la capture impossible : '+e.message); }
+  } catch (e) { toast('Envoi de la capture impossible : '+e.message); }
 };
 
 function showService(name) {
@@ -2165,14 +2179,14 @@ document.querySelectorAll('.modal-back').forEach(m => {
     const el=document.getElementById('nikAdminDeposits');el.textContent='Chargement des dépôts…';
     try{const {data,error}=await supabase.from('deposit_requests').select('id,uid,amount,currency,phone,provider,proof_path,payment_url,link_expires_at,status,created_at').order('created_at',{ascending:false}).limit(100);if(error)throw error;
       const pending=data.filter(x=>!['approved','rejected','expired'].includes(x.status)).length;document.getElementById('nikAdminDepositCount').textContent=pending;
-      el.innerHTML=data.map(r=>`<article class="nik-admin-item"><div class="nik-admin-item-top"><div><strong>${nikAdminMoney(r.amount)}</strong><div class="nik-admin-note">${nikAdminEsc(r.phone||'Téléphone non indiqué')} · ${nikAdminEsc(r.provider||'Moyen non indiqué')}</div><div class="nik-admin-note">${new Date(r.created_at).toLocaleString('fr-FR')}</div></div><span class="nik-admin-pill ${r.status==='approved'?'approved':r.status==='rejected'?'rejected':'pending'}">${nikAdminEsc(r.status)}</span></div>
+      el.innerHTML=data.map(r=>`<article class="nik-admin-item"><div class="nik-admin-item-top"><div><strong>${nikAdminMoney(r.amount)}</strong><div class="nik-admin-note">${nikAdminEsc(r.phone||'Téléphone non indiqué')} · ${nikAdminEsc(r.provider||'Moyen non indiqué')}</div><div class="nik-admin-note">${new Date(r.created_at).toLocaleString('fr-FR')}</div></div><span class="nik-admin-pill ${r.status==='approved'?'approved':r.status==='rejected'||(r.status==='payment_link_sent'&&r.link_expires_at&&new Date(r.link_expires_at).getTime()<Date.now())?'rejected':'pending'}">${nikAdminEsc(r.status==='payment_link_sent'&&r.link_expires_at&&new Date(r.link_expires_at).getTime()<Date.now()?'Paiement échoué — lien expiré':r.status==='approved'?'Paiement réussi':r.status)}</span></div>
       ${r.proof_path?`<button class="nik-admin-small" onclick="window.nikAdminViewProof('${r.id}')">Voir la preuve de paiement</button>`:'<p class="nik-admin-note">Capture non encore envoyée.</p>'}
-      ${r.status==='pending_link'||r.status==='payment_link_sent'?`<input class="nik-admin-field" id="nikLink_${r.id}" type="url" placeholder="Coller le lien de paiement" value="${nikAdminEsc(r.payment_url||'')}"><div class="nik-admin-actions"><button onclick="window.nikAdminSendLink('${r.id}')">Envoyer le lien (7 jours)</button></div>`:''}
+      ${r.status==='pending_link'||r.status==='payment_link_sent'?`<input class="nik-admin-field" id="nikLink_${r.id}" type="url" placeholder="Coller le lien de paiement" value="${nikAdminEsc(r.payment_url||'')}"><div class="nik-admin-actions"><button onclick="window.nikAdminSendLink('${r.id}')">${r.payment_url?'Renouveler / renvoyer le lien (5 minutes)':'Envoyer le lien de paiement (5 minutes)'}</button></div>`:''}
       ${r.status==='proof_submitted'?`<div class="nik-admin-actions"><button onclick="window.nikAdminReviewDeposit('${r.id}','approved')">Valider le paiement</button><button class="danger" onclick="window.nikAdminReviewDeposit('${r.id}','rejected')">Refuser</button></div>`:''}
-      ${r.link_expires_at?`<div class="nik-admin-note">Expiration du lien : ${new Date(r.link_expires_at).toLocaleString('fr-FR')}</div>`:''}</article>`).join('')||'<p class="nik-admin-note">Aucune demande de dépôt.</p>';
+      ${r.link_expires_at?`<div class="nik-admin-note">Expiration du lien (5 min) : ${new Date(r.link_expires_at).toLocaleString('fr-FR')}</div>`:''}</article>`).join('')||'<p class="nik-admin-note">Aucune demande de dépôt.</p>';
     }catch(e){el.textContent='Impossible de charger les dépôts : '+e.message;}
   };
-  window.nikAdminSendLink = async function(id){const input=document.getElementById('nikLink_'+id),url=input?.value.trim();if(!url||!/^https:\/\//i.test(url)){toast('Entre un lien de paiement HTTPS valide.');return;}const now=new Date(),expires=new Date(now.getTime()+7*86400000);const {error}=await supabase.from('deposit_requests').update({payment_url:url,status:'payment_link_sent',link_sent_at:now.toISOString(),link_expires_at:expires.toISOString(),updated_at:now.toISOString()}).eq('id',id);if(error){toast('Envoi impossible : '+error.message);return;}toast('Lien de paiement enregistré et transmis dans la demande.');window.nikAdminLoadDeposits();};
+  window.nikAdminSendLink = async function(id){const input=document.getElementById('nikLink_'+id),url=input?.value.trim();if(!url||!/^https:\/\//i.test(url)){toast('Entre un lien de paiement HTTPS valide.');return;}const now=new Date(),expires=new Date(now.getTime()+5*60*1000);const {error}=await supabase.from('deposit_requests').update({payment_url:url,status:'payment_link_sent',link_sent_at:now.toISOString(),link_expires_at:expires.toISOString(),updated_at:now.toISOString()}).eq('id',id);if(error){toast('Envoi impossible : '+error.message);return;}toast('Lien enregistré. Il expire dans 5 minutes.');window.nikAdminLoadDeposits();};
   window.nikAdminViewProof = async function(id){const {data,error}=await supabase.from('deposit_requests').select('proof_path').eq('id',id).single();if(error||!data?.proof_path){toast('Preuve indisponible.');return;}const {data:signed,error:e}=await supabase.storage.from('nik-payment-proofs').createSignedUrl(data.proof_path,300);if(e){toast('Ouverture impossible : '+e.message);return;}window.open(signed.signedUrl,'_blank','noopener,noreferrer');};
   window.nikAdminReviewDeposit = async function(id,status){if(!confirm(status==='approved'?'Confirmer que la preuve a été vérifiée et valider cette demande ?':'Refuser cette demande de dépôt ?'))return;const {data:session}=await supabase.auth.getSession();const {error}=await supabase.from('deposit_requests').update({status,reviewed_at:new Date().toISOString(),reviewed_by:session.session.user.id,updated_at:new Date().toISOString()}).eq('id',id);if(error){toast('Décision impossible : '+error.message);return;}toast(status==='approved'?'Dépôt marqué comme validé.':'Demande refusée.');window.nikAdminLoadDeposits();};
   window.nikAdminLoadWithdrawals = async function(){const el=document.getElementById('nikAdminWithdrawals');el.textContent='Chargement…';try{const {data,error}=await supabase.from('withdrawals').select('id,uid,amount,status,created_at,account_id').order('created_at',{ascending:false}).limit(100);if(error)throw error;document.getElementById('nikAdminWithdrawCount').textContent=data.filter(x=>x.status==='pending').length;el.innerHTML=data.map(r=>`<article class="nik-admin-item"><div class="nik-admin-item-top"><div><strong>${nikAdminMoney(r.amount)}</strong><div class="nik-admin-note">Membre : ${nikAdminEsc(r.uid)}</div><div class="nik-admin-note">${new Date(r.created_at).toLocaleString('fr-FR')}</div></div><span class="nik-admin-pill ${r.status==='paid'?'approved':r.status==='rejected'?'rejected':'pending'}">${nikAdminEsc(r.status)}</span></div>${r.status==='pending'?`<div class="nik-admin-actions"><button onclick="window.nikAdminReviewWithdrawal('${r.id}','paid')">Marquer payé</button><button class="danger" onclick="window.nikAdminReviewWithdrawal('${r.id}','rejected')">Refuser</button></div>`:''}</article>`).join('')||'<p class="nik-admin-note">Aucune demande.</p>'; }catch(e){el.textContent='Erreur : '+e.message;}};
