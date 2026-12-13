@@ -1814,6 +1814,7 @@ window.nikWizInit = function () {
   const st = window.nikDepositState;
   st.step = 1; st.depositId = null; st.paymentUrl = null; st.expiresAt = 0;
   if (st.timer) { clearInterval(st.timer); st.timer = null; }
+  if (st.poll) { clearInterval(st.poll); st.poll = null; }
   if (st.channel && window.NIK_SUPABASE) {
     try { window.NIK_SUPABASE.removeChannel(st.channel); } catch (_) {}
     st.channel = null;
@@ -2030,8 +2031,8 @@ window.nikWizStartWaiting = function () {
   if (area) {
     area.innerHTML = `<p class="nik-service-muted" style="text-align:center">En attente du lien de paiement de l’administrateur…</p><div class="nik-wiz-countdown" id="nikWizCountdown">05:00</div><p class="nik-service-muted" style="text-align:center">Délai maximum d’attente du lien : 5 minutes. Ne quittez pas cette page.</p>`;
   }
-  // Compte à rebours d'attente du lien (5 min) tant qu'aucun lien n'est reçu
-  st.expiresAt = Date.now() + 5 * 60 * 1000;
+  // Reprendre l'échéance initiale : ne pas redémarrer artificiellement les 5 minutes.
+  if (!st.expiresAt || !Number.isFinite(st.expiresAt)) st.expiresAt = Date.now() + 5 * 60 * 1000;
   if (st.timer) clearInterval(st.timer);
   const tick = () => {
     const node = document.getElementById('nikWizCountdown');
@@ -2066,7 +2067,8 @@ window.nikWizStartWaiting = function () {
   tick();
   st.timer = setInterval(tick, 1000);
   window.nikWizSubscribeDeposit();
-  // Poll de secours toutes les 8s au cas où le realtime est indisponible
+  // Un seul poll de secours, même après plusieurs reprises depuis l'historique.
+  if (st.poll) clearInterval(st.poll);
   st.poll = setInterval(() => window.nikWizFetchLatestLink(), 8000);
 };
 
@@ -2473,12 +2475,31 @@ window.nikSubmitRealWithdrawal = async function(){
 window.nikRefreshHistory = async function(){
  const db=window.NIK_SUPABASE;if(!db)return;
  try{const {data:u}=await db.auth.getUser();if(!u?.user)throw new Error('Reconnectez-vous.');
- const [d,w]=await Promise.all([db.from('deposit_requests').select('id,amount,status,created_at,link_expires_at').eq('uid',u.user.id).order('created_at',{ascending:false}).limit(30),db.from('withdrawals').select('id,amount,status,created_at').eq('uid',u.user.id).order('created_at',{ascending:false}).limit(30)]);
+ const [d,w]=await Promise.all([db.from('deposit_requests').select('id,amount,status,created_at,link_expires_at,payment_url,provider').eq('uid',u.user.id).order('created_at',{ascending:false}).limit(30),db.from('withdrawals').select('id,amount,status,created_at').eq('uid',u.user.id).order('created_at',{ascending:false}).limit(30)]);
  if(d.error)throw d.error;if(w.error)throw w.error;
- const label=(x)=>{if(x.status==='payment_link_sent'&&x.link_expires_at&&Date.parse(x.link_expires_at)<=Date.now())return 'Lien expiré — archivé';const map={pending_link:'En attente du lien',payment_link_sent:'Lien envoyé — paiement attendu',proof_submitted:'Capture reçue — vérification',approved:'Paiement réussi',rejected:'Refusé',expired:'Paiement échoué — lien expiré',pending:'En attente',paid:'Payé'};return map[x.status]||x.status;};
- const render=(rows)=>rows.length?rows.map(x=>`<div class="nik-bank-item"><strong>${Number(x.amount).toLocaleString('fr-FR')} FCFA</strong><div>${nikEscape(label(x))}</div><div class="nik-service-muted">${new Date(x.created_at).toLocaleString('fr-FR')}</div></div>`).join(''):'<p class="nik-service-muted">Aucune transaction.</p>';
- document.getElementById('nikMyDepositHistory').innerHTML=render(d.data);document.getElementById('nikMyWithdrawHistory').innerHTML=render(w.data);
+ const label=(x)=>{if(x.status==='payment_link_sent'&&x.link_expires_at&&Date.parse(x.link_expires_at)<=Date.now())return 'Lien expiré';const map={pending_link:'En attente d’envoi du lien',payment_link_sent:'Lien envoyé — paiement attendu',proof_submitted:'Capture reçue — vérification',approved:'Paiement réussi',rejected:'Refusé',expired:'Lien expiré',pending:'En attente',paid:'Payé'};return map[x.status]||x.status;};
+ const renderDeposits=(rows)=>rows.length?rows.map(x=>{const resumable=['pending_link','payment_link_sent'].includes(x.status)&&!(x.status==='payment_link_sent'&&x.link_expires_at&&Date.parse(x.link_expires_at)<=Date.now());return `<div class="nik-bank-item"><strong>${Number(x.amount).toLocaleString('fr-FR')} FCFA</strong><div>${nikEscape(label(x))}</div><div class="nik-service-muted">${new Date(x.created_at).toLocaleString('fr-FR')} · ${nikEscape(x.provider||'Paiement')}</div>${resumable?`<button type="button" class="nik-service-btn alt" onclick="window.nikResumeDeposit('${x.id}')">${x.status==='pending_link'?'Reprendre l’attente du lien':'Afficher mon lien de paiement'}</button>`:''}</div>`;}).join(''):'<p class="nik-service-muted">Aucune transaction.</p>';
+ const renderWithdrawals=(rows)=>rows.length?rows.map(x=>`<div class="nik-bank-item"><strong>${Number(x.amount).toLocaleString('fr-FR')} FCFA</strong><div>${nikEscape(label(x))}</div><div class="nik-service-muted">${new Date(x.created_at).toLocaleString('fr-FR')}</div></div>`).join(''):'<p class="nik-service-muted">Aucune transaction.</p>';
+ document.getElementById('nikMyDepositHistory').innerHTML=renderDeposits(d.data);document.getElementById('nikMyWithdrawHistory').innerHTML=renderWithdrawals(w.data);
  }catch(e){['nikMyDepositHistory','nikMyWithdrawHistory'].forEach(id=>{const el=document.getElementById(id);if(el)el.textContent=e.message;});}
+};
+
+window.nikResumeDeposit = async function(id){
+ const db=window.NIK_SUPABASE;if(!db)return showToast('Connexion sécurisée indisponible.');
+ try{
+  const {data:userData,error:userError}=await db.auth.getUser();if(userError||!userData?.user)throw new Error('Reconnectez-vous.');
+  const {data:row,error}=await db.from('deposit_requests').select('id,uid,status,created_at,payment_url,link_expires_at,amount,provider').eq('id',id).eq('uid',userData.user.id).maybeSingle();
+  if(error)throw error;if(!row)throw new Error('Demande introuvable.');
+  showService('Recharge');
+  const st=window.nikDepositState;st.depositId=row.id;st.paymentUrl=null;st.expiresAt=0;
+  if(row.status==='pending_link'){
+   st.expiresAt=new Date(row.created_at).getTime()+5*60*1000;
+   window.nikWizGo(5);window.nikWizStartWaiting();
+  }else if(row.status==='payment_link_sent'&&row.payment_url){
+   st.expiresAt=row.link_expires_at?new Date(row.link_expires_at).getTime():Date.now()+5*60*1000;
+   window.nikWizGo(5);window.nikWizApplyDepositRow(row);
+  }else{showToast('Cette demande n’est plus en attente. Consultez son statut dans votre historique.');}
+ }catch(e){showToast('Reprise impossible : '+e.message);}
 };
 
 async function nikAddBank() {
@@ -2787,14 +2808,22 @@ document.querySelectorAll('.modal-back').forEach(m => {
     const phoneEl = document.getElementById(isRegister ? 'regPhone' : 'phone');
     const countryEl = document.getElementById(isRegister ? 'countryLabelReg' : 'countryLabel');
     const raw = phoneEl?.value?.trim() || '';
-    const digits = raw.replace(/\D/g, '');
+    const rawDigits = raw.replace(/\D/g, '');
+    let digits = rawDigits;
     const label = countryEl?.textContent || '+225';
     const prefix = (label.match(/\+\d{1,4}/) || ['+225'])[0];
+    const countryDigits = prefix.replace(/\D/g, '');
+    // Accepte un numéro local ou international sans doubler l'indicatif pays.
+    if ((raw.trim().startsWith('+') || raw.trim().startsWith('00')) && digits.startsWith(countryDigits)) digits = digits.slice(countryDigits.length);
+    else if (digits.startsWith(countryDigits) && digits.length >= countryDigits.length + 10) digits = digits.slice(countryDigits.length);
+    if (digits.startsWith('0') && digits.length === 11 && countryDigits === '225') digits = digits.slice(1);
     const phoneE164 = prefix + digits;
     // Supabase Auth utilise Email/Password dans cette version. Cette adresse technique
     // n'est pas une vraie boîte e-mail et ne permet pas de vérifier le numéro par SMS.
     const email = phoneE164.replace(/\D/g, '') + '@nikspark-login.com';
-    return { phoneE164, email, digits };
+    // Adresse historique utilisée par les anciennes versions si le membre saisissait déjà +indicatif.
+    const legacyEmail = (prefix.replace(/\D/g, '') + rawDigits).replace(/\D/g, '') + '@nikspark-login.com';
+    return { phoneE164, email, legacyEmail, digits };
   }
 
   function toast(message) {
@@ -2918,10 +2947,16 @@ document.querySelectorAll('.modal-back').forEach(m => {
     const phoneCheck = window.validatePhone ? window.validatePhone(phoneRaw) : { ok: !!phoneRaw, msg: 'Numéro invalide' };
     if (!phoneCheck.ok) return toast(phoneCheck.msg || 'Numéro invalide.');
     if (pwd.length < 6) return toast('Mot de passe : 6 caractères minimum.');
-    const { phoneE164, email } = phoneIdentity('login');
+    const { phoneE164, email, legacyEmail } = phoneIdentity('login');
     try {
       window.nikShowLoader && window.nikShowLoader('Connexion sécurisée…');
-      const { data, error } = await supabase.auth.signInWithPassword({ email, password: pwd });
+      let authResult = await supabase.auth.signInWithPassword({ email, password: pwd });
+      // Compatibilité des comptes créés avant la correction, avec indicatif pays doublé.
+      if (authResult.error && legacyEmail && legacyEmail !== email) {
+        const legacyResult = await supabase.auth.signInWithPassword({ email: legacyEmail, password: pwd });
+        if (!legacyResult.error) authResult = legacyResult;
+      }
+      const { data, error } = authResult;
       if (error) throw error;
       const { data: profile, error: profileError } = await supabase.from('members').select('uid,phone').eq('uid', data.user.id).maybeSingle();
       if (profileError) throw profileError;
@@ -3100,10 +3135,8 @@ window.nikAdminManualCredit=async function(){
 
   window.nikAdminLoadDeposits = async function(){
     const el=document.getElementById('nikAdminDeposits');
-    const archive=document.getElementById('nikAdminExpiredDeposits');
     if(!el) return;
     el.innerHTML='<p class="nik-admin-note">Chargement des dépôts…</p>';
-    if(archive)archive.innerHTML='<p class="nik-admin-note">Chargement de l’historique…</p>';
     try{
       const {data,error}=await supabase.from('deposit_requests')
         .select('id,uid,amount,currency,phone,provider,proof_path,payment_url,link_expires_at,status,created_at,updated_at')
@@ -3119,7 +3152,7 @@ window.nikAdminManualCredit=async function(){
         return false;
       };
       const isFinal=r=>['approved','rejected'].includes(r.status);
-      const expiredRows=rows.filter(r=>isExpired(r)||r.status==='rejected');
+      // Les lignes finales restent en base pour audit, mais ne sont plus affichées à l'administration.
       const activeRows=rows.filter(r=>!isExpired(r)&&!isFinal(r));
       const pending=activeRows.length;
       const countEl=document.getElementById('nikAdminDepositCount');
@@ -3142,22 +3175,8 @@ window.nikAdminManualCredit=async function(){
         </article>`;
       };
       el.innerHTML=activeRows.map(renderActive).join('')||'<p class="nik-admin-note">Aucune demande active à traiter.</p>';
-      if(archive){
-        archive.innerHTML=expiredRows.map(r=>`<article class="nik-admin-item nik-expired-item">
-          <div class="nik-admin-item-top"><div><strong>${nikAdminMoney(r.amount)} · Lien expiré</strong>
-          <div class="nik-admin-note">${nikAdminEsc(r.phone||'Téléphone non indiqué')} · ${nikAdminEsc(r.provider||'Moyen non indiqué')}</div>
-          <div class="nik-admin-note">Demande du ${new Date(r.created_at).toLocaleString('fr-FR')}</div>
-          ${r.link_expires_at?`<div class="nik-admin-note">Expiré le ${new Date(r.link_expires_at).toLocaleString('fr-FR')}</div>`:''}</div>
-          <span class="nik-admin-pill rejected">Archivé</span></div>
-          <details class="nik-expired-details"><summary>Renouveler manuellement cette demande</summary>
-            <input class="nik-admin-field" id="nikLink_${r.id}" type="url" placeholder="Coller un nouveau lien HTTPS">
-            <div class="nik-admin-actions"><button onclick="window.nikAdminSendLink('${r.id}')">Créer un nouveau lien (5 minutes)</button></div>
-          </details>
-        </article>`).join('')||'<p class="nik-admin-note">Aucun lien expiré dans l’historique.</p>';
-      }
     }catch(e){
       el.innerHTML=`<p class="nik-admin-note">Impossible de charger les dépôts : ${nikAdminEsc(e.message)}.</p>`;
-      if(archive)archive.textContent='Historique indisponible.';
     }
   };
   window.nikAdminSendLink = async function(id){
@@ -3454,7 +3473,7 @@ window.nikAdminManualCredit=async function(){
     <button data-admin-tab="commissions">Commissions <b id="nikAdminCommissionPendingBadge">0</b></button>
     <button data-admin-tab="support">Messages <b id="nikAdminUnread">0</b></button>
   </nav>
-  <section class="nik-admin-section" id="nikAdminTab-deposits"><div class="nik-admin-section-head"><div><h3>Demandes de dépôt</h3><p>Envoyer le lien, puis vérifier la preuve avant validation.</p></div><button class="nik-admin-small" onclick="window.nikAdminLoadDeposits()">Actualiser</button></div><div id="nikAdminDeposits" class="nik-admin-stack">Chargement…</div><h4 class="nik-admin-subtitle">Historique des liens expirés</h4><div id="nikAdminExpiredDeposits" class="nik-admin-stack">Chargement…</div></section>
+  <section class="nik-admin-section" id="nikAdminTab-deposits"><div class="nik-admin-section-head"><div><h3>Demandes de dépôt</h3><p>Envoyer le lien, puis vérifier la preuve avant validation.</p></div><button class="nik-admin-small" onclick="window.nikAdminLoadDeposits()">Actualiser</button></div><div id="nikAdminDeposits" class="nik-admin-stack">Chargement…</div></section>
   <section class="nik-admin-section hidden" id="nikAdminTab-investments"><div class="nik-admin-section-head"><div><h3>Investissements à examiner</h3><p>Chaque achat attend une décision manuelle. Un refus restitue le solde dépôt.</p></div><button class="nik-admin-small" onclick="window.nikAdminLoadInvestments()">Actualiser</button></div><div id="nikAdminInvestments" class="nik-admin-stack">Chargement…</div></section>
   <section class="nik-admin-section hidden" id="nikAdminTab-withdrawals"><div class="nik-admin-section-head"><div><h3>Demandes de retrait</h3><p>Examiner les demandes et enregistrer leur décision.</p></div><button class="nik-admin-small" onclick="window.nikAdminLoadWithdrawals()">Actualiser</button></div><div id="nikAdminWithdrawals" class="nik-admin-stack">Chargement…</div></section>
   <section class="nik-admin-section hidden" id="nikAdminTab-commissions">
