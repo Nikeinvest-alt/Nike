@@ -1814,7 +1814,6 @@ window.nikWizInit = function () {
   const st = window.nikDepositState;
   st.step = 1; st.depositId = null; st.paymentUrl = null; st.expiresAt = 0;
   if (st.timer) { clearInterval(st.timer); st.timer = null; }
-  if (st.poll) { clearInterval(st.poll); st.poll = null; }
   if (st.channel && window.NIK_SUPABASE) {
     try { window.NIK_SUPABASE.removeChannel(st.channel); } catch (_) {}
     st.channel = null;
@@ -1977,16 +1976,34 @@ window.nikRefreshMyDeposits = async function () {
     const labels = {pending_link:'En attente du lien',payment_link_sent:'Lien reçu',proof_submitted:'Preuve envoyée',approved:'Paiement réussi',rejected:'Refusé',expired:'Lien expiré'};
     const now = Date.now();
     host.innerHTML = data.map(row => {
-      const created = new Date(row.created_at).getTime();
       const linkExpired = row.link_expires_at && new Date(row.link_expires_at).getTime() <= now;
-      const stalePending = row.status === 'pending_link' && (now - created) > 10 * 60 * 1000; // > 10 min sans lien
-      const expired = row.status === 'expired' || (row.status === 'payment_link_sent' && linkExpired) || stalePending;
+      const expired = row.status === 'expired' || (row.status === 'payment_link_sent' && linkExpired);
       const status = expired ? 'expired' : row.status;
-      return `<article class="nik-deposit-item"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><strong>${Number(row.amount).toLocaleString('fr-FR')} FCFA</strong><span class="nik-deposit-status ${status==='approved'?'approved':(status==='rejected'||status==='expired')?'rejected':''}">${labels[status]||status}</span></div><p class="nik-deposit-muted">${new Date(row.created_at).toLocaleString('fr-FR')} · ${nikEscape(row.provider||'Paiement')}</p></article>`;
+      const resumable = ['pending_link','payment_link_sent'].includes(row.status) && !expired;
+      return `<article class="nik-deposit-item ${resumable?'nik-deposit-resumable':''}" ${resumable?`role="button" tabindex="0" onclick="window.nikResumeDeposit('${row.id}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.nikResumeDeposit('${row.id}')}"`:''}><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><strong>${Number(row.amount).toLocaleString('fr-FR')} FCFA</strong><span class="nik-deposit-status ${status==='approved'?'approved':(status==='rejected'||status==='expired')?'rejected':''}">${labels[status]||status}</span></div><p class="nik-deposit-muted">${new Date(row.created_at).toLocaleString('fr-FR')} · ${nikEscape(row.provider||'Paiement')}</p>${resumable?'<small class="nik-deposit-resume-hint">Appuyer pour retrouver le compte à rebours et le paiement ↗</small>':''}</article>`;
     }).join('');
   } catch (e) {
     host.innerHTML = `<p class="nik-deposit-muted">Impossible de charger les demandes : ${nikEscape(e.message)}</p>`;
   }
+};
+
+window.nikResumeDeposit = async function(id){
+  const db=window.NIK_SUPABASE;if(!db)return;
+  const old=document.getElementById('nikResumeDepositOverlay');if(old)old.remove();
+  const overlay=document.createElement('div');overlay.id='nikResumeDepositOverlay';overlay.className='nik-resume-overlay';
+  overlay.innerHTML='<div class="nik-resume-card"><button class="nik-resume-close" aria-label="Fermer">×</button><div class="nik-resume-kicker">SUIVI DE RECHARGE</div><h3>Votre demande de dépôt</h3><p class="nik-resume-state">Récupération de votre demande…</p><div class="nik-resume-countdown">--:--</div><p class="nik-resume-help">Gardez cette fenêtre ouverte en attendant le lien de paiement.</p><a class="nik-resume-pay" hidden target="_blank" rel="noopener noreferrer">Payer maintenant</a></div>';
+  document.body.appendChild(overlay);
+  const state=overlay.querySelector('.nik-resume-state'),clock=overlay.querySelector('.nik-resume-countdown'),help=overlay.querySelector('.nik-resume-help'),pay=overlay.querySelector('.nik-resume-pay');
+  let timer=null, polling=null, expiresAt=0;
+  const close=()=>{clearInterval(timer);clearInterval(polling);overlay.remove();};
+  overlay.querySelector('.nik-resume-close').onclick=close;
+  const tick=()=>{const left=Math.max(0,expiresAt-Date.now());clock.textContent=`${String(Math.floor(left/60000)).padStart(2,'0')}:${String(Math.floor(left%60000/1000)).padStart(2,'0')}`;if(left<=0){clearInterval(timer);pay.hidden=true;state.textContent='Lien expiré';help.textContent='Cette demande n’est plus payable. Actualisez votre historique pour voir son statut.';}};
+  const refresh=async()=>{try{const {data:u}=await db.auth.getUser();if(!u?.user)throw new Error('Session expirée. Reconnectez-vous.');const {data,error}=await db.from('deposit_requests').select('id,status,payment_url,link_expires_at,created_at').eq('id',id).eq('uid',u.user.id).single();if(error)throw error;if(!data)throw new Error('Demande introuvable.');
+    if(data.status==='rejected'||data.status==='expired'||data.status==='approved'){state.textContent=data.status==='approved'?'Paiement déjà validé':data.status==='rejected'?'Demande rejetée':'Lien expiré';clock.textContent='—';pay.hidden=true;help.textContent='Cette demande ne peut plus être utilisée.';clearInterval(polling);clearInterval(timer);return;}
+    if(data.status==='pending_link'){state.textContent='En attente de l’envoi du lien';clock.textContent='…';pay.hidden=true;help.textContent='Votre demande est enregistrée. Le lien apparaîtra ici dès que l’administrateur l’aura envoyé.';return;}
+    if(data.status==='payment_link_sent'&&data.payment_url&&data.link_expires_at){expiresAt=Date.parse(data.link_expires_at);if(expiresAt<=Date.now()){state.textContent='Lien expiré';clock.textContent='00:00';pay.hidden=true;help.textContent='Le délai de paiement est terminé.';clearInterval(timer);clearInterval(polling);return;}state.textContent='Lien reçu · paiement en attente';pay.href=data.payment_url;pay.hidden=false;help.textContent='Le bouton de paiement est disponible jusqu’à la fin du compte à rebours.';tick();if(!timer)timer=setInterval(tick,1000);clearInterval(polling);}
+  }catch(e){state.textContent='Impossible de retrouver la demande';clock.textContent='—';help.textContent=e.message;clearInterval(polling);}};
+  await refresh();polling=setInterval(refresh,5000);
 };
 
 window.nikWizSubmitRequest = async function () {
@@ -2031,8 +2048,8 @@ window.nikWizStartWaiting = function () {
   if (area) {
     area.innerHTML = `<p class="nik-service-muted" style="text-align:center">En attente du lien de paiement de l’administrateur…</p><div class="nik-wiz-countdown" id="nikWizCountdown">05:00</div><p class="nik-service-muted" style="text-align:center">Délai maximum d’attente du lien : 5 minutes. Ne quittez pas cette page.</p>`;
   }
-  // Reprendre l'échéance initiale : ne pas redémarrer artificiellement les 5 minutes.
-  if (!st.expiresAt || !Number.isFinite(st.expiresAt)) st.expiresAt = Date.now() + 5 * 60 * 1000;
+  // Compte à rebours d'attente du lien (5 min) tant qu'aucun lien n'est reçu
+  st.expiresAt = Date.now() + 5 * 60 * 1000;
   if (st.timer) clearInterval(st.timer);
   const tick = () => {
     const node = document.getElementById('nikWizCountdown');
@@ -2067,8 +2084,7 @@ window.nikWizStartWaiting = function () {
   tick();
   st.timer = setInterval(tick, 1000);
   window.nikWizSubscribeDeposit();
-  // Un seul poll de secours, même après plusieurs reprises depuis l'historique.
-  if (st.poll) clearInterval(st.poll);
+  // Poll de secours toutes les 8s au cas où le realtime est indisponible
   st.poll = setInterval(() => window.nikWizFetchLatestLink(), 8000);
 };
 
@@ -2475,31 +2491,12 @@ window.nikSubmitRealWithdrawal = async function(){
 window.nikRefreshHistory = async function(){
  const db=window.NIK_SUPABASE;if(!db)return;
  try{const {data:u}=await db.auth.getUser();if(!u?.user)throw new Error('Reconnectez-vous.');
- const [d,w]=await Promise.all([db.from('deposit_requests').select('id,amount,status,created_at,link_expires_at,payment_url,provider').eq('uid',u.user.id).order('created_at',{ascending:false}).limit(30),db.from('withdrawals').select('id,amount,status,created_at').eq('uid',u.user.id).order('created_at',{ascending:false}).limit(30)]);
+ const [d,w]=await Promise.all([db.from('deposit_requests').select('id,amount,status,created_at,link_expires_at').eq('uid',u.user.id).order('created_at',{ascending:false}).limit(30),db.from('withdrawals').select('id,amount,status,created_at').eq('uid',u.user.id).order('created_at',{ascending:false}).limit(30)]);
  if(d.error)throw d.error;if(w.error)throw w.error;
- const label=(x)=>{if(x.status==='payment_link_sent'&&x.link_expires_at&&Date.parse(x.link_expires_at)<=Date.now())return 'Lien expiré';const map={pending_link:'En attente d’envoi du lien',payment_link_sent:'Lien envoyé — paiement attendu',proof_submitted:'Capture reçue — vérification',approved:'Paiement réussi',rejected:'Refusé',expired:'Lien expiré',pending:'En attente',paid:'Payé'};return map[x.status]||x.status;};
- const renderDeposits=(rows)=>rows.length?rows.map(x=>{const resumable=['pending_link','payment_link_sent'].includes(x.status)&&!(x.status==='payment_link_sent'&&x.link_expires_at&&Date.parse(x.link_expires_at)<=Date.now());return `<div class="nik-bank-item"><strong>${Number(x.amount).toLocaleString('fr-FR')} FCFA</strong><div>${nikEscape(label(x))}</div><div class="nik-service-muted">${new Date(x.created_at).toLocaleString('fr-FR')} · ${nikEscape(x.provider||'Paiement')}</div>${resumable?`<button type="button" class="nik-service-btn alt" onclick="window.nikResumeDeposit('${x.id}')">${x.status==='pending_link'?'Reprendre l’attente du lien':'Afficher mon lien de paiement'}</button>`:''}</div>`;}).join(''):'<p class="nik-service-muted">Aucune transaction.</p>';
- const renderWithdrawals=(rows)=>rows.length?rows.map(x=>`<div class="nik-bank-item"><strong>${Number(x.amount).toLocaleString('fr-FR')} FCFA</strong><div>${nikEscape(label(x))}</div><div class="nik-service-muted">${new Date(x.created_at).toLocaleString('fr-FR')}</div></div>`).join(''):'<p class="nik-service-muted">Aucune transaction.</p>';
- document.getElementById('nikMyDepositHistory').innerHTML=renderDeposits(d.data);document.getElementById('nikMyWithdrawHistory').innerHTML=renderWithdrawals(w.data);
+ const label=(x)=>{if(x.status==='payment_link_sent'&&x.link_expires_at&&Date.parse(x.link_expires_at)<=Date.now())return 'Lien expiré — archivé';const map={pending_link:'En attente du lien',payment_link_sent:'Lien envoyé — paiement attendu',proof_submitted:'Capture reçue — vérification',approved:'Paiement réussi',rejected:'Refusé',expired:'Paiement échoué — lien expiré',pending:'En attente',paid:'Payé'};return map[x.status]||x.status;};
+ const render=(rows)=>rows.length?rows.map(x=>`<div class="nik-bank-item"><strong>${Number(x.amount).toLocaleString('fr-FR')} FCFA</strong><div>${nikEscape(label(x))}</div><div class="nik-service-muted">${new Date(x.created_at).toLocaleString('fr-FR')}</div></div>`).join(''):'<p class="nik-service-muted">Aucune transaction.</p>';
+ document.getElementById('nikMyDepositHistory').innerHTML=render(d.data);document.getElementById('nikMyWithdrawHistory').innerHTML=render(w.data);
  }catch(e){['nikMyDepositHistory','nikMyWithdrawHistory'].forEach(id=>{const el=document.getElementById(id);if(el)el.textContent=e.message;});}
-};
-
-window.nikResumeDeposit = async function(id){
- const db=window.NIK_SUPABASE;if(!db)return showToast('Connexion sécurisée indisponible.');
- try{
-  const {data:userData,error:userError}=await db.auth.getUser();if(userError||!userData?.user)throw new Error('Reconnectez-vous.');
-  const {data:row,error}=await db.from('deposit_requests').select('id,uid,status,created_at,payment_url,link_expires_at,amount,provider').eq('id',id).eq('uid',userData.user.id).maybeSingle();
-  if(error)throw error;if(!row)throw new Error('Demande introuvable.');
-  showService('Recharge');
-  const st=window.nikDepositState;st.depositId=row.id;st.paymentUrl=null;st.expiresAt=0;
-  if(row.status==='pending_link'){
-   st.expiresAt=new Date(row.created_at).getTime()+5*60*1000;
-   window.nikWizGo(5);window.nikWizStartWaiting();
-  }else if(row.status==='payment_link_sent'&&row.payment_url){
-   st.expiresAt=row.link_expires_at?new Date(row.link_expires_at).getTime():Date.now()+5*60*1000;
-   window.nikWizGo(5);window.nikWizApplyDepositRow(row);
-  }else{showToast('Cette demande n’est plus en attente. Consultez son statut dans votre historique.');}
- }catch(e){showToast('Reprise impossible : '+e.message);}
 };
 
 async function nikAddBank() {
@@ -2808,22 +2805,14 @@ document.querySelectorAll('.modal-back').forEach(m => {
     const phoneEl = document.getElementById(isRegister ? 'regPhone' : 'phone');
     const countryEl = document.getElementById(isRegister ? 'countryLabelReg' : 'countryLabel');
     const raw = phoneEl?.value?.trim() || '';
-    const rawDigits = raw.replace(/\D/g, '');
-    let digits = rawDigits;
+    const digits = raw.replace(/\D/g, '');
     const label = countryEl?.textContent || '+225';
     const prefix = (label.match(/\+\d{1,4}/) || ['+225'])[0];
-    const countryDigits = prefix.replace(/\D/g, '');
-    // Accepte un numéro local ou international sans doubler l'indicatif pays.
-    if ((raw.trim().startsWith('+') || raw.trim().startsWith('00')) && digits.startsWith(countryDigits)) digits = digits.slice(countryDigits.length);
-    else if (digits.startsWith(countryDigits) && digits.length >= countryDigits.length + 10) digits = digits.slice(countryDigits.length);
-    if (digits.startsWith('0') && digits.length === 11 && countryDigits === '225') digits = digits.slice(1);
     const phoneE164 = prefix + digits;
     // Supabase Auth utilise Email/Password dans cette version. Cette adresse technique
     // n'est pas une vraie boîte e-mail et ne permet pas de vérifier le numéro par SMS.
     const email = phoneE164.replace(/\D/g, '') + '@nikspark-login.com';
-    // Adresse historique utilisée par les anciennes versions si le membre saisissait déjà +indicatif.
-    const legacyEmail = (prefix.replace(/\D/g, '') + rawDigits).replace(/\D/g, '') + '@nikspark-login.com';
-    return { phoneE164, email, legacyEmail, digits };
+    return { phoneE164, email, digits };
   }
 
   function toast(message) {
@@ -2947,16 +2936,10 @@ document.querySelectorAll('.modal-back').forEach(m => {
     const phoneCheck = window.validatePhone ? window.validatePhone(phoneRaw) : { ok: !!phoneRaw, msg: 'Numéro invalide' };
     if (!phoneCheck.ok) return toast(phoneCheck.msg || 'Numéro invalide.');
     if (pwd.length < 6) return toast('Mot de passe : 6 caractères minimum.');
-    const { phoneE164, email, legacyEmail } = phoneIdentity('login');
+    const { phoneE164, email } = phoneIdentity('login');
     try {
       window.nikShowLoader && window.nikShowLoader('Connexion sécurisée…');
-      let authResult = await supabase.auth.signInWithPassword({ email, password: pwd });
-      // Compatibilité des comptes créés avant la correction, avec indicatif pays doublé.
-      if (authResult.error && legacyEmail && legacyEmail !== email) {
-        const legacyResult = await supabase.auth.signInWithPassword({ email: legacyEmail, password: pwd });
-        if (!legacyResult.error) authResult = legacyResult;
-      }
-      const { data, error } = authResult;
+      const { data, error } = await supabase.auth.signInWithPassword({ email, password: pwd });
       if (error) throw error;
       const { data: profile, error: profileError } = await supabase.from('members').select('uid,phone').eq('uid', data.user.id).maybeSingle();
       if (profileError) throw profileError;
@@ -3028,7 +3011,7 @@ document.querySelectorAll('.modal-back').forEach(m => {
           <td>${nikAdminMoney(w.investment_balance||0)}</td>
           <td>${nikAdminMoney(w.withdrawal_balance||0)}</td>
           <td>${r.created_at?new Date(r.created_at).toLocaleDateString('fr-FR'):'—'}</td>
-          <td><button class="nik-admin-small" onclick="window.nikAdminMemberDetail('${r.uid}')">Dossier</button></td>
+          <td><button class="nik-admin-small" onclick="window.nikAdminMemberDetail('${r.uid}')">Voir le membre</button></td>
         </tr>`;
       }).join('')||'<tr><td colspan="6">Aucun membre.</td></tr>';
       if(status)status.textContent=`${data.length} profil(s) chargé(s). Les deux portefeuilles sont séparés.`;
@@ -3135,6 +3118,7 @@ window.nikAdminManualCredit=async function(){
 
   window.nikAdminLoadDeposits = async function(){
     const el=document.getElementById('nikAdminDeposits');
+    const archive=null;
     if(!el) return;
     el.innerHTML='<p class="nik-admin-note">Chargement des dépôts…</p>';
     try{
@@ -3152,7 +3136,6 @@ window.nikAdminManualCredit=async function(){
         return false;
       };
       const isFinal=r=>['approved','rejected'].includes(r.status);
-      // Les lignes finales restent en base pour audit, mais ne sont plus affichées à l'administration.
       const activeRows=rows.filter(r=>!isExpired(r)&&!isFinal(r));
       const pending=activeRows.length;
       const countEl=document.getElementById('nikAdminDepositCount');
@@ -3177,6 +3160,7 @@ window.nikAdminManualCredit=async function(){
       el.innerHTML=activeRows.map(renderActive).join('')||'<p class="nik-admin-note">Aucune demande active à traiter.</p>';
     }catch(e){
       el.innerHTML=`<p class="nik-admin-note">Impossible de charger les dépôts : ${nikAdminEsc(e.message)}.</p>`;
+      if(archive)archive.textContent='Historique indisponible.';
     }
   };
   window.nikAdminSendLink = async function(id){
@@ -3456,6 +3440,80 @@ window.nikAdminManualCredit=async function(){
 @media(max-width:420px){.home-balance.nik-wallet-cards{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
 </style>
 
+
+<style id="nik-android-admin-rebuild-v1">
+#nikAdminPanel{position:fixed!important;inset:0!important;overflow-y:auto!important;overflow-x:hidden!important;background:#f3f6f2!important;color:#10251b!important;font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif!important;padding-bottom:94px!important;overscroll-behavior:contain}
+#nikAdminPanel .nik-admin-head{position:sticky!important;top:0!important;z-index:20!important;min-height:72px!important;padding:14px 18px!important;background:rgba(255,255,255,.94)!important;color:#10251b!important;border:0!important;border-bottom:1px solid #e6ece5!important;backdrop-filter:blur(16px)!important;box-shadow:0 8px 24px #153b2410!important}
+#nikAdminPanel .nik-admin-head strong{font-size:20px!important;letter-spacing:-.6px!important}
+#nikAdminPanel .nik-admin-head div div{color:#75847a!important;font-size:10px!important;letter-spacing:1.2px!important;font-weight:800!important}
+#nikAdminPanel .nik-admin-wrap{max-width:760px!important;width:100%!important;margin:0 auto!important;padding:20px 15px 35px!important}
+#nikAdminPanel .nik-admin-hero{display:flex!important;align-items:center!important;justify-content:space-between!important;gap:12px!important;margin:5px 0 18px!important}
+#nikAdminPanel .nik-admin-hero h2{font-size:clamp(24px,6vw,32px)!important;letter-spacing:-1.1px!important;color:#10251b!important}
+#nikAdminPanel .nik-admin-hero p{font-size:12px!important;color:#748177!important;line-height:1.45!important;max-width:245px!important}
+#nikAdminPanel .nik-admin-kicker{color:#15965b!important;font-size:9px!important;letter-spacing:1.8px!important}
+#nikAdminPanel .nik-admin-grid{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:10px!important;margin:15px 0 20px!important}
+#nikAdminPanel .nik-admin-card{min-width:0!important;padding:16px!important;border-radius:18px!important;background:linear-gradient(145deg,#fff,#f8fbf7)!important;border:1px solid #e5ece3!important;box-shadow:0 7px 22px #173b250a!important;color:#68766c!important;font-size:11px!important;font-weight:700!important}
+#nikAdminPanel .nik-admin-card strong{font-size:clamp(20px,5vw,27px)!important;line-height:1.2!important;color:#15965b!important;overflow-wrap:anywhere!important;margin-top:7px!important}
+#nikAdminPanel .nik-admin-tabs{position:fixed!important;left:0!important;right:0!important;bottom:0!important;top:auto!important;z-index:50!important;display:flex!important;gap:6px!important;overflow-x:auto!important;overflow-y:hidden!important;padding:9px max(10px,env(safe-area-inset-left)) calc(9px + env(safe-area-inset-bottom))!important;background:rgba(255,255,255,.97)!important;border-top:1px solid #e3eae1!important;box-shadow:0 -8px 28px #12351b12!important;backdrop-filter:blur(18px)!important;scrollbar-width:none!important}
+#nikAdminPanel .nik-admin-tabs::-webkit-scrollbar{display:none!important}
+#nikAdminPanel .nik-admin-tabs button{flex:0 0 76px!important;min-width:76px!important;max-width:100px!important;min-height:58px!important;white-space:normal!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;gap:3px!important;padding:7px 5px!important;border:0!important;border-radius:13px!important;background:transparent!important;color:#78867b!important;font-size:10px!important;font-weight:800!important;line-height:1.1!important}
+#nikAdminPanel .nik-admin-tabs button.active{background:#e9f8d9!important;color:#174c2e!important}
+#nikAdminPanel .nik-admin-tabs b{font-size:9px!important;padding:1px 5px!important;background:#f06b5d!important;color:#fff!important}
+#nikAdminPanel .nik-admin-section{margin:0 0 18px!important;padding:16px!important;border-radius:20px!important;background:#fff!important;border:1px solid #e5ece3!important;box-shadow:0 8px 28px #173b250a!important;min-width:0!important}
+#nikAdminPanel .nik-admin-section-head{align-items:flex-start!important;flex-wrap:wrap!important;margin-bottom:14px!important}
+#nikAdminPanel .nik-admin-section h3{font-size:18px!important;letter-spacing:-.35px!important;color:#13271b!important}
+#nikAdminPanel .nik-admin-section-head p{font-size:11px!important;line-height:1.45!important;color:#77847a!important}
+#nikAdminPanel .nik-admin-stack{min-width:0!important;gap:11px!important}
+#nikAdminPanel .nik-admin-item{min-width:0!important;padding:14px!important;border-radius:16px!important;background:#f8faf7!important;border:1px solid #e5ece3!important;color:#183021!important;overflow-wrap:anywhere!important}
+#nikAdminPanel .nik-admin-item-top{gap:8px!important;flex-wrap:wrap!important}
+#nikAdminPanel .nik-admin-item strong{color:#153321!important}
+#nikAdminPanel .nik-admin-note,#nikAdminPanel .nik-admin-footnote{font-size:11px!important;line-height:1.5!important;color:#77847a!important;overflow-wrap:anywhere!important}
+#nikAdminPanel .nik-admin-actions{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:8px!important}
+#nikAdminPanel .nik-admin-actions button{min-width:0!important;white-space:normal!important;line-height:1.25!important;font-size:12px!important;padding:12px 10px!important;border-radius:12px!important;background:#dfff55!important;color:#10251b!important}
+#nikAdminPanel .nik-admin-actions button.danger{background:#ffebe8!important;color:#a32b20!important}
+#nikAdminPanel .nik-admin-field{font-size:16px!important;min-height:46px!important;color:#172b1e!important;background:#fff!important;border:1px solid #dce6da!important}
+#nikAdminPanel .nik-admin-small,#nikAdminPanel .nik-admin-btn{min-height:42px!important;border-radius:12px!important;padding:10px 13px!important;font-size:12px!important;font-weight:800!important}
+#nikAdminPanel .nik-admin-table-wrap{overflow:visible!important}
+#nikAdminPanel .nik-admin-table{width:100%!important;min-width:0!important;border:0!important;border-collapse:separate!important;border-spacing:0 9px!important;color:#172b1e!important}
+#nikAdminPanel .nik-admin-table thead{display:none!important}
+#nikAdminPanel .nik-admin-table tbody{display:grid!important;gap:10px!important}
+#nikAdminPanel .nik-admin-table tbody tr{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:8px 12px!important;padding:14px!important;background:#f8faf7!important;border:1px solid #e4ebe2!important;border-radius:16px!important;min-width:0!important}
+#nikAdminPanel .nik-admin-table tbody td{display:block!important;min-width:0!important;padding:0!important;border:0!important;font-size:12px!important;overflow-wrap:anywhere!important;color:#1b3425!important}
+#nikAdminPanel .nik-admin-table tbody td:nth-child(1),#nikAdminPanel .nik-admin-table tbody td:nth-child(2){grid-column:span 1!important;font-weight:800!important}
+#nikAdminPanel .nik-admin-table tbody td:nth-child(3),#nikAdminPanel .nik-admin-table tbody td:nth-child(4){font-weight:700!important;color:#168451!important}
+#nikAdminPanel .nik-admin-table tbody td:nth-child(1)::before{content:"TÉLÉPHONE";display:block;font-size:9px;color:#8a978c;margin-bottom:4px;letter-spacing:.7px}
+#nikAdminPanel .nik-admin-table tbody td:nth-child(2)::before{content:"NOM";display:block;font-size:9px;color:#8a978c;margin-bottom:4px;letter-spacing:.7px}
+#nikAdminPanel .nik-admin-table tbody td:nth-child(3)::before{content:"SOLDE DÉPÔT";display:block;font-size:9px;color:#8a978c;margin-bottom:4px;letter-spacing:.7px}
+#nikAdminPanel .nik-admin-table tbody td:nth-child(4)::before{content:"SOLDE RETRAIT";display:block;font-size:9px;color:#8a978c;margin-bottom:4px;letter-spacing:.7px}
+#nikAdminPanel .nik-admin-table tbody td:nth-child(5)::before{content:"INSCRIPTION";display:block;font-size:9px;color:#8a978c;margin-bottom:4px;letter-spacing:.7px}
+#nikAdminPanel .nik-admin-table tbody td:nth-child(6){grid-column:1/-1;margin-top:4px}
+#nikAdminPanel .nik-admin-table tbody td:nth-child(6) button{width:100%!important}
+#nikAdminPanel .nik-admin-chat-layout{grid-template-columns:minmax(0,1fr)!important;min-width:0!important}
+#nikAdminPanel .nik-admin-threads{display:flex!important;overflow-x:auto!important;max-width:100%!important;padding-bottom:4px!important}
+#nikAdminPanel .nik-admin-thread{flex:0 0 180px!important;min-width:0!important;color:#173021!important;background:#f5f8f3!important;border:1px solid #e1e9df!important}
+#nikAdminPanel .nik-admin-conversation{min-width:0!important}
+#nikAdminPanel .nik-admin-conversation-body{min-height:200px!important;max-height:42vh!important;color:#173021!important}
+#nikAdminPanel .nik-admin-reply{min-width:0!important}
+#nikAdminPanel .nik-admin-reply input{min-width:0!important;font-size:16px!important;background:#fff!important;color:#172b1e!important}
+#nikAdminPanel .nik-admin-footnote{padding:12px 3px 18px!important}
+@media(min-width:700px){#nikAdminPanel .nik-admin-tabs{position:sticky!important;top:72px!important;bottom:auto!important;justify-content:center!important;border:0!important;box-shadow:none!important;background:#f3f6f2!important;padding:12px!important}#nikAdminPanel .nik-admin-tabs button{flex:0 1 110px!important}#nikAdminPanel{padding-bottom:0!important}}
+@media(max-width:370px){#nikAdminPanel .nik-admin-wrap{padding-left:10px!important;padding-right:10px!important}#nikAdminPanel .nik-admin-section{padding:12px!important}#nikAdminPanel .nik-admin-actions{grid-template-columns:1fr!important}}
+/* Client deposit history resume interaction */
+.nik-deposit-resumable{cursor:pointer!important;border:1px solid #b8df9a!important;box-shadow:0 4px 14px #1a7c3b10!important;position:relative!important;padding-bottom:30px!important}
+.nik-deposit-resumable:active{transform:scale(.99)}
+.nik-deposit-resume-hint{position:absolute;left:14px;bottom:9px;color:#168451;font-weight:800;font-size:10px}
+.nik-resume-overlay{position:fixed;inset:0;z-index:100200;background:#06140bd9;display:flex;align-items:center;justify-content:center;padding:18px}
+.nik-resume-card{position:relative;width:min(100%,390px);background:#fff;border-radius:24px;padding:28px 22px;text-align:center;box-shadow:0 24px 80px #0005;color:#13251a}
+.nik-resume-close{position:absolute;right:14px;top:10px;font-size:28px;color:#65736a;background:none;border:0}
+.nik-resume-kicker{font-size:10px;font-weight:900;letter-spacing:2px;color:#168451}
+.nik-resume-card h3{font-size:22px;margin:10px 0 14px}
+.nik-resume-state{font-weight:800;color:#1b6d3e}
+.nik-resume-countdown{font-size:52px;font-weight:900;letter-spacing:-2px;margin:12px 0;color:#13251a;font-variant-numeric:tabular-nums}
+.nik-resume-help{font-size:13px;line-height:1.5;color:#78847b;margin-bottom:18px}
+.nik-resume-pay{display:block;background:#dfff55;color:#13251a;text-decoration:none;font-weight:900;border-radius:14px;padding:15px}
+.nik-resume-pay[hidden]{display:none!important}
+</style>
+
 <section id="nikAdminPanel" class="hidden" aria-label="Administration NIK">
  <header class="nik-admin-head"><div><strong style="font-size:20px">NIK · Administration</strong><div style="font-size:12px;color:#53605a">ESPACE ADMINISTRATEUR · SYNCHRONISATION SUPABASE</div></div><button class="nik-admin-btn" id="nikAdminLogout">Déconnexion</button></header>
  <div class="nik-admin-wrap">
@@ -3500,7 +3558,7 @@ window.nikAdminManualCredit=async function(){
     <p class="nik-admin-note">Aucun plan n’est prérempli : sa création nécessite tes paramètres réels. Le plan ne sera visible des membres qu’après activation.</p>
   </form>
   <div id="nikAdminPlans" class="nik-admin-stack">Chargement…</div></section>
-  <section class="nik-admin-section hidden" id="nikAdminTab-members"><div class="nik-admin-section-head"><div><h3>Tous les membres</h3><p>Liste des profils enregistrés sur NIK.</p></div><button class="nik-admin-small" onclick="window.nikAdminLoadUsers()">Actualiser</button></div><p id="nikAdminStatus" class="nik-admin-note">Chargement…</p><div id="nikAdminMemberDetail" class="nik-admin-item hidden"></div><div class="nik-admin-table-wrap"><table class="nik-admin-table"><thead><tr><th>Téléphone</th><th>Nom</th><th>Solde dépôt</th><th>Solde retrait</th><th>Inscription</th><th>Détails</th></tr></thead><tbody id="nikAdminUsers"><tr><td colspan="6">Chargement…</td></tr></tbody></table></div></section>
+  <section class="nik-admin-section hidden" id="nikAdminTab-members"><div class="nik-admin-section-head"><div><h3>Tous les membres</h3><p>Liste des profils enregistrés sur NIK.</p></div><button class="nik-admin-small" onclick="window.nikAdminLoadUsers()">Actualiser</button></div><p id="nikAdminStatus" class="nik-admin-note">Chargement…</p><div id="nikAdminMemberDetail" class="nik-admin-item hidden"></div><div class="nik-admin-table-wrap"><table class="nik-admin-table"><thead><tr><th>Téléphone</th><th>Nom</th><th>Solde dépôt</th><th>Solde retrait</th><th>Inscription</th><th>Action</th></tr></thead><tbody id="nikAdminUsers"><tr><td colspan="6">Chargement…</td></tr></tbody></table></div></section>
   <section class="nik-admin-section hidden" id="nikAdminTab-support"><div class="nik-admin-section-head"><div><h3>Service client · Conversations</h3><p>Répondre directement aux messages reçus dans NIK.</p></div><button class="nik-admin-small" onclick="window.nikAdminLoadThreads()">Actualiser</button></div><div class="nik-admin-chat-layout"><div id="nikAdminThreads" class="nik-admin-threads">Chargement…</div><div class="nik-admin-conversation"><div id="nikAdminConversation" class="nik-admin-conversation-body">Choisis une conversation.</div><form id="nikAdminReplyForm" class="nik-admin-reply"><input id="nikAdminReply" maxlength="4000" placeholder="Écrire une réponse…" autocomplete="off"><button class="nik-admin-btn" type="submit">Envoyer</button></form></div></div></section>
   <p class="nik-admin-footnote">Sécurité : aucun virement automatique n’est déclenché depuis ce panneau. Les dépôts, investissements, bonus, gains et retraits ne sont jamais exécutés automatiquement. Chaque crédit et chaque décision exigent une action manuelle autorisée. Un retrait marqué « payé » doit déjà avoir été transféré manuellement hors plateforme.</p>
  </div>
