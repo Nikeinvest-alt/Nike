@@ -867,6 +867,7 @@ const COUNTRIES = [
 ];
 
 let supabase = null;
+let supabaseInitPromise = null;
 let currentUser = null;
 let isAdmin = false;
 let selectedCountry = COUNTRIES[0];
@@ -943,7 +944,24 @@ async function loadSupabase() {
   throw new Error('Impossible de charger Supabase. Vérifiez la connexion.');
 }
 
+async function ensureSupabase() {
+  if (supabase?.auth && supabase?.from && supabase?.functions) return supabase;
+  if (!supabaseInitPromise) {
+    supabaseInitPromise = (async () => {
+      await loadSupabase();
+      if (!window.supabase?.createClient) throw new Error('Bibliothèque Supabase indisponible. Vérifiez votre connexion ou le CDN.');
+      supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+        auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+      });
+      window.NIK_SUPABASE = supabase;
+      return supabase;
+    })().catch((error) => { supabase = null; throw error; }).finally(() => { supabaseInitPromise = null; });
+  }
+  return supabaseInitPromise;
+}
+
 async function nikApi(action, payload = {}) {
+  await ensureSupabase();
   const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
   const token = sessionData?.session?.access_token;
   if (sessionError || !token) throw new Error('Session expirée. Reconnectez-vous.');
@@ -955,6 +973,7 @@ async function nikApi(action, payload = {}) {
 
 /* ---------- Auth ---------- */
 async function doLogin() {
+  try { await ensureSupabase(); } catch (e) { toast(e.message || 'Connexion au serveur impossible'); return; }
   const { email } = phoneIdentity('login');
   const password = $('password').value;
   if (!password || password.length < 6) { toast('Mot de passe invalide'); return; }
@@ -968,6 +987,7 @@ async function doLogin() {
 }
 
 async function doRegister() {
+  try { await ensureSupabase(); } catch (e) { toast(e.message || 'Connexion au serveur impossible'); return; }
   if (!$('regTerms').checked) { toast('Acceptez les conditions'); return; }
   const name = $('regName').value.trim();
   const password = $('regPassword').value;
@@ -1654,11 +1674,7 @@ function openCountryPicker(target) {
 /* ---------- Init ---------- */
 async function init() {
   try {
-    await loadSupabase();
-    supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
-      auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
-    });
-    window.NIK_SUPABASE = supabase;
+    await ensureSupabase();
 
     // session restore
     const { data: { session } } = await supabase.auth.getSession();
