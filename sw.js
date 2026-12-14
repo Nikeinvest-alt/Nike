@@ -1,5 +1,5 @@
-/* NIK Service Worker — PWA Android — version 1.1.2 */
-const CACHE_NAME = 'nik-shell-v1.1.2';
+/* NIK Service Worker — PWA Android — version 1.1.3 */
+const CACHE_NAME = 'nik-shell-v1.1.3';
 const APP_SHELL = [
   './',
   './index.html',
