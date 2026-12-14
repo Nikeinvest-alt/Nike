@@ -3,13 +3,14 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-<meta name="theme-color" content="#dfff52">\n<meta name="nik-app-version" content="1.1.0">
+<meta name="theme-color" content="#dfff52">
+<meta name="nik-app-version" content="1.1.2">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="mobile-web-app-capable" content="yes">
-<link rel="manifest" href="manifest.json?v=1.1.0">
-<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=1.1.0">
-<link rel="apple-touch-icon" href="icons/icon-192.png?v=1.1.0">
+<link rel="manifest" href="manifest.json?v=1.1.2">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=1.1.2">
+<link rel="apple-touch-icon" href="icons/icon-192.png?v=1.1.2">
 <title>NIK — Espace membre</title>
 <style>
 :root {
@@ -467,6 +468,18 @@ button { cursor: pointer; touch-action: manipulation; }
   .wallet-card .amount { font-size: 17px; }
   .plan-card { grid-template-columns: 88px 1fr; }
 }
+
+.nik-hero-recharge {
+  background: linear-gradient(135deg, #0d3d28, #1a7a45 55%, #c8e63a) !important;
+}
+.payout-list-item {
+  background: #fff; border-radius: 12px; padding: 14px;
+  margin-bottom: 8px; box-shadow: var(--shadow);
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
+}
+.payout-list-item .info strong { display: block; font-size: 14px; }
+.payout-list-item .info span { font-size: 12px; color: var(--muted); }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
@@ -839,6 +852,49 @@ button { cursor: pointer; touch-action: manipulation; }
     </div>
   </div>
 
+
+  <!-- PAYOUT ACCOUNTS MODAL -->
+  <div class="modal-back hidden" id="payoutModal">
+    <div class="modal">
+      <div class="modal-head">Comptes de réception</div>
+      <div class="modal-body">
+        <div id="payoutList"><div class="empty-state"><div class="ico">💳</div><p>Aucun compte</p></div></div>
+        <div class="form-card" style="margin-top:12px;box-shadow:none;border:1px solid var(--line)">
+          <h3>Ajouter un compte</h3>
+          <label class="label">Opérateur / Banque</label>
+          <select class="input" id="payBank">
+            <option value="Orange Money">Orange Money</option>
+            <option value="MTN MoMo">MTN MoMo</option>
+            <option value="Moov Money">Moov Money</option>
+            <option value="Wave">Wave</option>
+            <option value="Autre">Autre</option>
+          </select>
+          <label class="label">Titulaire</label>
+          <input class="input" id="payHolder" type="text" placeholder="Nom du titulaire" autocomplete="name">
+          <label class="label">Numéro de compte</label>
+          <input class="input" id="payAccount" type="tel" inputmode="numeric" placeholder="Numéro Mobile Money">
+          <label class="label">Pays</label>
+          <select class="input" id="payCountry">
+            <option value="CI">Côte d’Ivoire</option>
+            <option value="SN">Sénégal</option>
+            <option value="ML">Mali</option>
+            <option value="BF">Burkina Faso</option>
+            <option value="GN">Guinée</option>
+            <option value="TG">Togo</option>
+            <option value="BJ">Bénin</option>
+            <option value="NE">Niger</option>
+            <option value="CM">Cameroun</option>
+            <option value="GA">Gabon</option>
+            <option value="CG">Congo</option>
+            <option value="FR">France</option>
+          </select>
+          <button class="primary-btn" id="btnAddPayout" type="button">Enregistrer le compte</button>
+        </div>
+        <button class="btn btn-ghost mt-8" id="btnClosePayout" type="button">Fermer</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 </div>
 
@@ -907,8 +963,11 @@ function esc(s) {
 }
 function normalizePhoneDigits(raw) {
   let d = String(raw || '').replace(/\D/g, '');
-  if (d.startsWith('225') && d.length > 10) d = d.slice(3);
-  if (d.startsWith('0') && d.length === 10) d = d.slice(1);
+  // strip leading 0 (local format)
+  if (d.startsWith('0') && d.length >= 9) d = d.slice(1);
+  // strip selected country calling code if user pasted full international number
+  const cc = String(selectedCountry?.code || '').replace(/\D/g, '');
+  if (cc && d.startsWith(cc) && d.length > cc.length + 6) d = d.slice(cc.length);
   return d;
 }
 function phoneIdentity(kind) {
@@ -923,25 +982,38 @@ function phoneIdentity(kind) {
 
 /* ---------- Supabase bootstrap ---------- */
 async function loadSupabase() {
-  if (window.supabase?.createClient) return;
+  if (typeof window.supabase?.createClient === 'function') return;
+  // Chemins UMD explicites (le package root peut servir de l’ESM selon le CDN)
   const sources = [
-    'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2',
-    'https://unpkg.com/@supabase/supabase-js@2'
+    'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.8/dist/umd/supabase.min.js',
+    'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js',
+    'https://unpkg.com/@supabase/supabase-js@2/dist/umd/supabase.js',
+    'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2'
   ];
+  let lastErr = null;
   for (const src of sources) {
     try {
       await new Promise((resolve, reject) => {
         const s = document.createElement('script');
-        s.src = src; s.async = true;
-        const t = setTimeout(() => { s.remove(); reject(new Error('timeout')); }, 7000);
-        s.onload = () => { clearTimeout(t); window.supabase?.createClient ? resolve() : reject(new Error('no createClient')); };
-        s.onerror = () => { clearTimeout(t); s.remove(); reject(new Error('cdn fail')); };
+        s.src = src;
+        s.async = true;
+        s.crossOrigin = 'anonymous';
+        const t = setTimeout(() => { try { s.remove(); } catch (_) {} reject(new Error('timeout')); }, 10000);
+        s.onload = () => {
+          clearTimeout(t);
+          if (typeof window.supabase?.createClient === 'function') resolve();
+          else reject(new Error('createClient absent après chargement'));
+        };
+        s.onerror = () => { clearTimeout(t); try { s.remove(); } catch (_) {} reject(new Error('cdn fail')); };
         document.head.appendChild(s);
       });
-      if (window.supabase?.createClient) return;
-    } catch (e) { console.warn(e); }
+      if (typeof window.supabase?.createClient === 'function') return;
+    } catch (e) {
+      lastErr = e;
+      console.warn('Supabase CDN:', src, e);
+    }
   }
-  throw new Error('Impossible de charger Supabase. Vérifiez la connexion.');
+  throw new Error('Impossible de charger Supabase. Vérifiez la connexion.' + (lastErr ? ' (' + (lastErr.message || lastErr) + ')' : ''));
 }
 
 async function ensureSupabase() {
@@ -949,7 +1021,8 @@ async function ensureSupabase() {
   if (!supabaseInitPromise) {
     supabaseInitPromise = (async () => {
       await loadSupabase();
-      const createClient = window.supabase && window.supabase.createClient;
+      const lib = window.supabase;
+      const createClient = lib && (lib.createClient || (lib.default && lib.default.createClient));
       if (typeof createClient !== 'function') {
         throw new Error('Bibliothèque Supabase indisponible. Rechargez la page avec une connexion Internet.');
       }
@@ -985,12 +1058,15 @@ async function nikApi(action, payload = {}) {
 async function doLogin() {
   let client;
   try { client = await ensureSupabase(); } catch (e) { toast(e.message || 'Connexion au serveur impossible'); return; }
-  const { email } = phoneIdentity('login');
+  if (!client || !client.auth) { toast('Supabase non prêt. Réessayez dans un instant.'); return; }
+  const { email, digits } = phoneIdentity('login');
+  if (!digits || digits.length < 8) { toast('Numéro de téléphone invalide'); return; }
   const password = $('password').value;
   if (!password || password.length < 6) { toast('Mot de passe invalide'); return; }
   try {
     const { data, error } = await client.auth.signInWithPassword({ email, password });
     if (error) throw error;
+    if (!data?.session) throw new Error('Session non créée. Réessayez.');
     await onAuthSuccess(data.session);
   } catch (e) {
     toast(e.message || 'Connexion refusée');
@@ -1000,6 +1076,7 @@ async function doLogin() {
 async function doRegister() {
   let client;
   try { client = await ensureSupabase(); } catch (e) { toast(e.message || 'Connexion au serveur impossible'); return; }
+  if (!client || !client.auth) { toast('Supabase non prêt. Réessayez dans un instant.'); return; }
   if (!$('regTerms').checked) { toast('Acceptez les conditions'); return; }
   const name = $('regName').value.trim();
   const password = $('regPassword').value;
@@ -1054,7 +1131,7 @@ async function onAuthSuccess(session) {
 }
 
 async function doLogout() {
-  try { const client = await ensureSupabase(); await client.auth.signOut(); } catch (_) {}
+  try { const client = await ensureSupabase(); if (client?.auth) await client.auth.signOut(); } catch (_) {}
   currentUser = null;
   isAdmin = false;
   if (depositPollTimer) { clearInterval(depositPollTimer); depositPollTimer = null; }
@@ -1231,7 +1308,7 @@ async function loadPayoutAccounts() {
       .order('created_at', { ascending: false });
     if (error) throw error;
     if (!data?.length) {
-      sel.innerHTML = '<option value="">Aucun compte — ajoutez-en un</option>';
+      sel.innerHTML = '<option value="">Aucun compte — ouvrez « Comptes de réception »</option>';
       return;
     }
     sel.innerHTML = data.map(a =>
@@ -1316,6 +1393,122 @@ async function loadReferral() {
   }
 }
 
+
+/* ---------- Payout accounts management ---------- */
+async function openPayoutModal() {
+  $('payoutModal').classList.remove('hidden');
+  await refreshPayoutList();
+}
+
+async function refreshPayoutList() {
+  const box = $('payoutList');
+  if (!currentUser) { box.innerHTML = '<p class="text-muted">Connectez-vous</p>'; return; }
+  try {
+    const { data, error } = await supabase.from('payout_accounts')
+      .select('id,country,bank,holder,account,created_at')
+      .eq('uid', currentUser.id)
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+    if (!data?.length) {
+      box.innerHTML = '<div class="empty-state"><div class="ico">💳</div><p>Aucun compte enregistré</p></div>';
+      return;
+    }
+    box.innerHTML = data.map(a => `
+      <div class="payout-list-item">
+        <div class="info">
+          <strong>${esc(a.bank)} · ${esc(a.account)}</strong>
+          <span>${esc(a.holder)} · ${esc(a.country || '')}</span>
+        </div>
+        <button class="status-pill rejected" style="cursor:pointer;border:0" onclick="window._deletePayout('${a.id}')">Suppr.</button>
+      </div>
+    `).join('');
+  } catch (e) {
+    box.innerHTML = `<p class="text-muted">${esc(e.message)}</p>`;
+  }
+}
+
+window._deletePayout = async (id) => {
+  if (!confirm('Supprimer ce compte ?')) return;
+  try {
+    const { error } = await supabase.from('payout_accounts').delete().eq('id', id).eq('uid', currentUser.id);
+    if (error) throw error;
+    toast('Compte supprimé');
+    await refreshPayoutList();
+    await loadPayoutAccounts();
+  } catch (e) { toast(e.message); }
+};
+
+async function addPayoutAccount() {
+  const bank = $('payBank').value.trim();
+  const holder = $('payHolder').value.trim();
+  const account = $('payAccount').value.trim().replace(/\s/g, '');
+  const country = $('payCountry').value;
+  if (!holder || holder.length < 2) { toast('Titulaire requis'); return; }
+  if (!account || account.length < 6) { toast('Numéro de compte invalide'); return; }
+  try {
+    const { error } = await supabase.from('payout_accounts').insert({
+      uid: currentUser.id,
+      bank,
+      holder,
+      account,
+      country
+    });
+    if (error) throw error;
+    toast('Compte ajouté');
+    $('payHolder').value = '';
+    $('payAccount').value = '';
+    await refreshPayoutList();
+    await loadPayoutAccounts();
+  } catch (e) {
+    toast(e.message || 'Impossible d’ajouter le compte');
+  }
+}
+
+async function doForgotPassword() {
+  const { email, digits } = phoneIdentity('login');
+  if (!digits || digits.length < 8) {
+    toast('Entrez votre numéro de téléphone d’abord');
+    return;
+  }
+  await dialog(
+    'Mot de passe oublié',
+    'La réinitialisation se fait via l’assistance NIK. Contactez le support (chat ou Telegram) avec votre numéro ' + email.replace('@nikspark-login.com', '') + ' pour récupérer l’accès.'
+  );
+}
+
+
+async function loadWalletActivity() {
+  const box = $('walletHistory');
+  if (!box || !currentUser) return;
+  try {
+    const [deps, wits, invs] = await Promise.all([
+      supabase.from('deposit_requests').select('id,amount,status,created_at').eq('uid', currentUser.id).order('created_at', { ascending: false }).limit(15),
+      supabase.from('withdrawals').select('id,amount,status,created_at').eq('uid', currentUser.id).order('created_at', { ascending: false }).limit(15),
+      supabase.from('investments').select('id,status,created_at,plans(name,price)').eq('uid', currentUser.id).order('created_at', { ascending: false }).limit(15)
+    ]);
+    const items = [];
+    (deps.data || []).forEach(d => items.push({ t: d.created_at, label: 'Dépôt', amount: d.amount, status: d.status }));
+    (wits.data || []).forEach(w => items.push({ t: w.created_at, label: 'Retrait', amount: w.amount, status: w.status }));
+    (invs.data || []).forEach(i => items.push({ t: i.created_at, label: 'Invest. ' + (i.plans?.name || ''), amount: i.plans?.price, status: i.status }));
+    items.sort((a, b) => new Date(b.t) - new Date(a.t));
+    if (!items.length) {
+      box.innerHTML = '<div class="empty-state"><div class="ico">📜</div><p>Aucune opération</p></div>';
+      return;
+    }
+    box.innerHTML = items.slice(0, 20).map(x => `
+      <div class="history-item">
+        <div class="info">
+          <strong>${esc(x.label)} · ${money(x.amount)}</strong>
+          <span>${x.t ? new Date(x.t).toLocaleString('fr-FR') : ''}</span>
+        </div>
+        <span class="status-pill ${esc(x.status)}">${esc(x.status)}</span>
+      </div>
+    `).join('');
+  } catch (e) {
+    box.innerHTML = `<p class="text-muted">${esc(e.message)}</p>`;
+  }
+}
+
 /* ---------- Navigation ---------- */
 function showPage(name) {
   document.querySelectorAll('.client-shell .page').forEach(p => p.classList.remove('active'));
@@ -1326,7 +1519,7 @@ function showPage(name) {
   if (nav) nav.classList.add('active');
 
   if (name === 'plans') loadPlans();
-  if (name === 'wallet') { loadBalances(); }
+  if (name === 'wallet') { loadBalances(); loadWalletActivity(); }
   if (name === 'referral') loadReferral();
   if (name === 'deposit') loadDepositHistory();
   if (name === 'withdraw') { loadBalances(); loadPayoutAccounts(); loadWithdrawHistory(); }
@@ -1689,17 +1882,20 @@ function openCountryPicker(target) {
 async function init() {
   try {
     const client = await ensureSupabase();
-
-    // session restore
-    const { data: { session } } = await client.auth.getSession();
-    if (session) {
-      await onAuthSuccess(session);
+    if (client && client.auth) {
+      const { data: { session } } = await client.auth.getSession();
+      if (session) {
+        await onAuthSuccess(session);
+      } else {
+        $('authScreen').classList.remove('hidden');
+      }
     } else {
       $('authScreen').classList.remove('hidden');
     }
   } catch (e) {
     console.error(e);
-    toast('Erreur de démarrage : ' + e.message);
+    // Ne bloque pas l’écran de connexion : l’utilisateur pourra réessayer au clic
+    toast('Bibliothèque en cours de chargement… Réessayez de vous connecter.');
     $('authScreen').classList.remove('hidden');
   } finally {
     $('loader').classList.add('fade');
@@ -1728,6 +1924,13 @@ document.addEventListener('DOMContentLoaded', () => {
   $('btnLogout').addEventListener('click', doLogout);
   $('btnLogout2')?.addEventListener('click', doLogout);
   $('adminLogout')?.addEventListener('click', doLogout);
+  $('btnForgot')?.addEventListener('click', doForgotPassword);
+  $('btnPayoutAccounts')?.addEventListener('click', openPayoutModal);
+  $('btnClosePayout')?.addEventListener('click', () => $('payoutModal').classList.add('hidden'));
+  $('payoutModal')?.addEventListener('click', (e) => {
+    if (e.target === $('payoutModal')) $('payoutModal').classList.add('hidden');
+  });
+  $('btnAddPayout')?.addEventListener('click', addPayoutAccount);
 
   $('countryBtnLogin').addEventListener('click', () => openCountryPicker('login'));
   $('countryBtnReg').addEventListener('click', () => openCountryPicker('register'));

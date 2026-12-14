@@ -2,7 +2,7 @@
   "name": "NIK — Espace membre",
   "short_name": "NIK",
   "description": "Plateforme NIK — espace membre",
-  "start_url": "./index.html?v=1.1.0",
+  "start_url": "./index.html?v=1.1.2",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#0d1110",
